@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+
+# runtime data must never be committed: it lists your programs and command lines
+baseline*.json
+state.json
+ledger.json
+events*.jsonl
+services.json
+settings.json
+daemon.lock
+*.request
+commands/
+removed/
+*.tmp
