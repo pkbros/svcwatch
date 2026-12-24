@@ -59,6 +59,28 @@ def files_in(text: str) -> list[str]:
     return list(found.values())
 
 
+_INTERPRETER = re.compile(r"(?i)^(pythonw?[\d.]*|pyw?|node|bun|deno|javaw?|powershell|pwsh|cmd|wscript|cscript|mshta|bash|sh)(\.exe)?$")
+_INLINE_CODE = re.compile(r"(?i)(^|\s)(-c|-e|-command|-encodedcommand|-enc)(\s|$)")
+
+
+def script_run(name: str, cmd: str) -> str:
+    """The script file this program is executing, or ''.
+
+    Only an interpreter runs a script: an editor or a shell command that merely names the file does not.
+    """
+    if not _INTERPRETER.match(name or ""):
+        return ""
+    files = [(m.start(), m.group(0)) for m in _PATH_IN_TEXT.finditer(cmd or "") if m.group(0).lower().endswith(SCRIPT_EXTS)]
+    if not files:
+        return ""
+    at, path = files[0]
+    if _INLINE_CODE.search(cmd[:at]):
+        return ""
+    # an unquoted match can begin at the interpreter's own path: keep the last one
+    later = list(re.finditer(r"(?i)\s[a-z]:[\\/]", path))
+    return path[later[-1].start() + 1:] if later and re.search(r"(?i)\.exe\"?\s", path) else path
+
+
 def script_of(cmd: str) -> str:
     """The script or module a command line runs, or ''."""
     toks = tokens(cmd)
@@ -123,7 +145,8 @@ def correlate(autos: list[dict], procs: list[dict]) -> None:
 
     for p in procs:
         p["links"] = []
-        mine = targets(p.get("cmd", ""))
+        script = script_run(p.get("name", ""), p.get("cmd", ""))
+        mine = {norm(script)} if script else set()
         exe = norm(p.get("exe", ""))
         if exe and base(exe) not in GENERIC_EXES:
             mine.add(exe)
@@ -308,7 +331,7 @@ def group_apps(st: dict) -> list[dict]:
         for x in p.get("links", []):
             if x["confidence"] == "high" and x["key"] in entries:
                 union(node, "e:" + x["key"])
-        script = script_of(p.get("cmd", ""))
+        script = script_run(p.get("name", ""), p.get("cmd", ""))
         if script:
             mark("f:" + norm(script), node)
         else:

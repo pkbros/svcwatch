@@ -106,8 +106,14 @@ def watch_entry(name, pid, started, task=None):
     argv = proc.cmdline()
     if not argv:
         raise ValueError("its command line cannot be read")
-    script = ident.script_of(" ".join(argv))
-    pattern = re.escape(script if re.match(r"(?i)[a-z]:", script) else " ".join(argv))
+    # matched against "<program name> <command line>"; anchored on the program, so that an editor
+    # or a shell that only mentions the file is never treated as (or stopped with) the service
+    shown = proc.name()
+    script = ident.script_run(shown, " ".join(argv))
+    if re.match(r"(?i)[a-z]:", script):
+        pattern = f"^{re.escape(shown)} .*{re.escape(script)}"
+    else:
+        pattern = "^" + re.escape(f"{shown} {' '.join(argv)}") + "$"
     if task:
         start, origin = {"type": "task", "name": task}, f"Task: {task.lstrip(chr(92))}"
     else:

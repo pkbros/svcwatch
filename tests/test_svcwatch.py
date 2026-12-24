@@ -473,6 +473,34 @@ class Watching(Base):
         self.assertEqual((sent["action"], sent["pid"], sent["task"]), ("watch", 29672, "\\WaterReminder"))
 
 
+class OnlyWhatRunsIt(Base):
+    """Stop and Delete act on an app's processes, so merely mentioning its file must not make one."""
+
+    def bystanders(self):
+        return [
+            proc(1, 0, "notepad.exe", f"notepad.exe {SCRIPT}", r"C:\Windows\notepad.exe"),
+            proc(2, 0, "bash.exe", f"bash.exe -c echo {SCRIPT}"),
+            proc(3, 0, "powershell.exe", f"powershell.exe -Command Get-Content {SCRIPT}"),
+            proc(4, 0, "code.exe", f"code.exe {SCRIPT}", r"C:\Tools\code.exe"),
+        ]
+
+    def test_bystanders_are_not_part_of_the_app(self):
+        self.install_water()
+        self.w.procs += self.bystanders()
+        a = self.app()
+        a.set_data(self.w.tick(), [])
+        g = next(g for _, g in a.apps() if g["name"] == "WaterReminder")
+        self.assertEqual([p["pid"] for p in g["procs"]], [29672])
+
+    def test_script_run(self):
+        run = sw.ident.script_run
+        self.assertEqual(run("pythonw.exe", f"{PYW} {SCRIPT}"), SCRIPT)
+        self.assertEqual(run("powershell.exe", r"powershell.exe -File C:\t\a.ps1"), r"C:\t\a.ps1")
+        self.assertEqual(run("cmd.exe", r"cmd.exe /c C:\t\a.bat"), r"C:\t\a.bat")
+        for p in self.bystanders():
+            self.assertEqual(run(p["name"], p["cmd"]), "", p["cmd"])
+
+
 class Launch(Base):
     def test_unapproved_entry_is_never_launched(self):
         from unittest import mock
