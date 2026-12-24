@@ -26,7 +26,7 @@ delete startup entries when you ask it to, so read the box before pressing `y`.
 Needs Windows 10 or 11 and Python 3.10+ (developed on 3.12). Windows Terminal is recommended.
 
 ```powershell
-git clone https://github.com/<you>/svcwatch
+git clone https://github.com/pkbros/svcwatch
 cd svcwatch
 powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1
 ```
