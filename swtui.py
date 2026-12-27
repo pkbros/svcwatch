@@ -350,7 +350,10 @@ class App:
 
         def control(action):
             if s:
-                return {"action": action, "service": s["id"]}
+                cmd = {"action": action, "service": s["id"]}
+                if action in ("stop", "restart") and s.get("targets"):
+                    cmd["targets"] = s["targets"]
+                return cmd
             return {"action": action, "service": name, "target": {
                 "task": None if action == "stop" else self.task_of(g),
                 "launch": None if action == "stop" else self.launch_of(g),

@@ -296,6 +296,12 @@ class Apps(Base):
             proc(202, 1, "python.exe", "python.exe -m uvicorn app_two:app --port 8002", py),
         ]
         self.w.tick()
+        a = self.app(100, 24)
+        rows = a.lines()
+        unapproved = [(i, g) for i, (_, g) in enumerate(rows) if g["name"].lower() == "uvicorn"]
+        self.assertEqual(len(unapproved), 2)
+        self.assertEqual(len({g["id"] for _, g in unapproved}), 2)
+        self.assertTrue(all(len(g["procs"]) == 1 for _, g in unapproved))
         self.w.apply_command({"action": "approve", "items": [{"type": "process", "id": self.w.procs[1]["sig"]}]},
                              self.w.entries, self.w.procs)
         self.w.tick()
@@ -524,6 +530,72 @@ class OnlyWhatRunsIt(Base):
             self.assertEqual(run(p["name"], p["cmd"]), "", p["cmd"])
 
 
+class StartupEntries(Base):
+    FOLDER1 = r"C:\Users\x\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"
+    FOLDER2 = r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Startup"
+
+    def test_same_name_in_both_folders_gets_distinct_keys(self):
+        from unittest import mock
+        data = {"tasks": [], "wmi": [], "startup": [
+            {"folder": self.FOLDER1, "name": "x.lnk", "target": r"C:\a.exe"},
+            {"folder": self.FOLDER2, "name": "x.lnk", "target": r"C:\b.exe"},
+        ]}
+        with mock.patch.object(sw, "collect_run_keys", return_value=[]), \
+                mock.patch.object(sw, "collect_auto_services", return_value=[]), \
+                mock.patch.object(sw, "run_ps_helper", return_value=data):
+            entries = self.w.collect_autostart()
+        starts = [e for e in entries if e["source"] == "Startup"]
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(len({e["key"] for e in starts}), 2)
+        self.assertEqual([e["name"] for e in starts], ["x.lnk", "x.lnk"])
+
+    def test_old_startup_baseline_key_keeps_approval(self):
+        folder, name, value = self.FOLDER1, "x.lnk", r"C:\old.exe"
+        key = sw.startup_key(folder, name)
+        sw.atomic_write(sw.BASELINE_FILE, {"version": 2, "autostart": {"startup:x.lnk": {"value": value, "name": name}},
+                                           "processes": {}, "revoked": {}})
+        w = Fake()
+        entry = w.auto_entry("Startup", name, value, detail=folder, key=key)
+        w.migrate_startup_keys([entry])
+        self.assertIn(key, w.base_auto)
+        self.assertNotIn("startup:x.lnk", w.base_auto)
+
+    def test_old_startup_baseline_key_survives_changed_value_as_changed(self):
+        folder, name = self.FOLDER1, "x.lnk"
+        key = sw.startup_key(folder, name)
+        sw.atomic_write(sw.BASELINE_FILE, {"version": 2, "autostart": {"startup:x.lnk": {"value": r"C:\old.exe", "name": name}},
+                                           "processes": {}, "revoked": {}})
+        w = Fake()
+        entry = w.auto_entry("Startup", name, r"C:\new.exe", detail=folder, key=key)
+        w.migrate_startup_keys([entry])
+        self.assertEqual(w.base_auto[key]["value"], r"C:\old.exe")
+        self.assertNotIn("startup:x.lnk", w.base_auto)
+
+    def launch(self, target):
+        from unittest import mock
+        key = sw.startup_key(self.FOLDER1, "x.lnk")
+        path = key.split(":", 1)[1]
+        sw.atomic_write(sw.BASELINE_FILE, {"version": 2, "autostart": {key: {"value": r"C:\old.exe"}},
+                                           "processes": {}, "revoked": {}})
+        data = {"tasks": [], "wmi": [], "startup": [
+            {"folder": self.FOLDER1, "name": "x.lnk", "target": target, "path": path}]}
+        with mock.patch.object(sw, "run_ps_helper", return_value=data), \
+                mock.patch.object(sw.os, "startfile", create=True) as startfile:
+            ok, msg = sw.run_app("start", {"launch": {"key": key}})
+        return ok, msg, startfile
+
+    def test_startup_launch_runs_unchanged_shortcut(self):
+        ok, msg, startfile = self.launch(r"C:\old.exe")
+        self.assertTrue(ok, msg)
+        startfile.assert_called_once()
+
+    def test_startup_launch_refuses_changed_shortcut(self):
+        ok, msg, startfile = self.launch(r"C:\evil\new.exe")
+        self.assertFalse(ok)
+        self.assertIn("changed", msg)
+        startfile.assert_not_called()
+
+
 class Launch(Base):
     def test_unapproved_entry_is_never_launched(self):
         from unittest import mock
@@ -548,6 +620,23 @@ class Control(unittest.TestCase):
             ok, msg = sw.perform_control("stop", "dummy")
             del sw.SERVICES_BY_ID["dummy"]
         self.assertTrue(ok, msg)
+
+    def test_service_stop_refuses_when_the_shown_process_changed(self):
+        from unittest import mock
+        svc = {"id": "x", "name": "X", "pattern": "svcwatch_marker", "stop": True}
+        current = [{"pid": 10, "started": 100.0, "name": "x.exe", "cmd": "x.exe svcwatch_marker"}]
+        with mock.patch.object(sw, "collect_processes", return_value=current), \
+                mock.patch.object(sw, "stop_processes", return_value=(True, "Stopped 1 process(es)")) as stop:
+            ok, msg = sw.stop_service(svc, [[10, 100.0]])
+            self.assertTrue(ok, msg)
+            stop.assert_called_once_with([(10, 100.0)])
+            ok, msg = sw.stop_service(svc, [[10, 50.0]])
+            self.assertFalse(ok)
+            self.assertIn("changed", msg)
+            ok, msg = sw.stop_service(svc, [[11, 100.0]])
+            self.assertFalse(ok)
+            self.assertIn("changed", msg)
+            self.assertEqual(stop.call_count, 1)
 
 
 if __name__ == "__main__":

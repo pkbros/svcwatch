@@ -336,8 +336,6 @@ def group_apps(st: dict) -> list[dict]:
             mark("f:" + norm(script), node)
         else:
             mark("x:" + p.get("sig", node), node)
-            if p.get("flag") not in (None, "ok") and not p.get("links"):
-                mark("flagged:" + p.get("name", "").lower(), node)
     # "Launched by: Run key: Docker Desktop" ties an idle service to its entry, if only one claims it
     claims: dict[str, list[str]] = {}
     for sid, s in services.items():
