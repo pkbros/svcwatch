@@ -288,6 +288,29 @@ class Apps(Base):
                 self.assertLessEqual(len(lines), size[1], (size, keys))
                 self.assertLessEqual(max(map(len, lines)), size[0], (size, keys))
 
+    def test_module_apps_get_separate_selectable_rows(self):
+        self.w.entries = [self.other]
+        py = r"C:\Program Files\Python312\python.exe"
+        self.w.procs = [
+            proc(101, 1, "python.exe", "python.exe -m uvicorn app_one:app --port 8001", py),
+            proc(202, 1, "python.exe", "python.exe -m uvicorn app_two:app --port 8002", py),
+        ]
+        self.w.tick()
+        self.w.apply_command({"action": "approve", "items": [{"type": "process", "id": self.w.procs[1]["sig"]}]},
+                             self.w.entries, self.w.procs)
+        self.w.tick()
+        a = self.app(100, 24)
+        rows = a.lines()
+        uvicorns = [(i, g) for i, (_, g) in enumerate(rows) if g["name"].lower() == "uvicorn"]
+        self.assertEqual(len(uvicorns), 2)
+        self.assertEqual(len({g["id"] for _, g in uvicorns}), 2)
+        a.sel = uvicorns[0][1]["id"]
+        self.press(a, "down")
+        self.press(a, "down")
+        self.assertEqual(a.sel, uvicorns[1][1]["id"])
+        self.assertEqual(a.pos, uvicorns[1][0])
+        self.assertEqual(self.text(a).count("›"), 1)
+
     def test_search_help_history(self):
         self.install_water()
         a = self.app()

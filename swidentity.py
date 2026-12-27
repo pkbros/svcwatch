@@ -381,7 +381,8 @@ def group_apps(st: dict) -> list[dict]:
             g["id"], g["name"] = min(e["key"] for e in g["entries"]), entry_leaf(g["entries"][0])
         elif g["procs"]:
             p = g["procs"][0]
-            g["id"] = "p:" + (script_of(p.get("cmd", "")) or p.get("sig", str(p["pid"])))
+            script = script_run(p.get("name", ""), p.get("cmd", ""))
+            g["id"] = "p:" + (norm(script) if script else p.get("sig", str(p["pid"])))
             g["name"] = p.get("app") or p["name"]
         else:
             continue
