@@ -377,6 +377,24 @@ def run_ps_helper():
     return data
 
 
+def startup_key(folder: str, name: str) -> str:
+    return "startup:" + os.path.normpath(os.path.join(folder or "", name or ""))
+
+
+def startup_entries(data: dict) -> list[dict]:
+    """Startup folder items from the helper JSON, each identified by its full path."""
+    out = []
+    for s in as_list((data or {}).get("startup")):
+        folder = str(s.get("folder") or "")
+        name = str(s.get("name") or "")
+        if not name:
+            continue
+        value = str(s.get("target") or "").strip() or str(s.get("path") or "")
+        out.append({"key": startup_key(folder, name), "folder": folder, "name": name, "value": value,
+                    "path": str(s.get("path") or os.path.join(folder, name))})
+    return out
+
+
 def make_sig(name: str, exe: str, cmd: str) -> str:
     return f"{name.lower()}|{sha1(((exe or '') + '|' + cmd).lower())[:12]}"
 
@@ -538,38 +556,28 @@ def start_service(svc):
     return False, "unknown start spec"
 
 
-def stop_service(svc):
+def stop_service(svc, targets=None):
     rx = re.compile(svc["pattern"], re.I)
     procs = collect_processes(exclude_pids={os.getpid()})
     matched = [p for p in procs if rx.search(p["name"] + " " + p["cmd"])]
     if not matched:
         return False, f"{svc['name']} is not running"
-    targets = {}
-    for p in matched:
-        targets[p["pid"]] = p["name"]
+    current = sorted((int(p["pid"]), float(p.get("started") or 0.0)) for p in matched)
+    if targets is not None:
         try:
-            for c in psutil.Process(p["pid"]).children(recursive=True):
-                targets[c.pid] = c.name()
-        except Exception:
-            pass
-    targets.pop(os.getpid(), None)
-    targets = {pid: nm for pid, nm in targets.items() if pid and pid > 4}
-    for pid in targets:
-        try:
-            psutil.Process(pid).terminate()
-        except Exception:
-            pass
-    deadline = time.time() + 3.0
-    while time.time() < deadline and any(psutil.pid_exists(pid) for pid in targets):
-        time.sleep(0.15)
-    for pid in targets:
-        if psutil.pid_exists(pid):
-            try:
-                psutil.Process(pid).kill()
-            except Exception:
-                pass
-    n = len(targets)
-    return True, f"Stopped {svc['name']} ({n} process{'es' if n != 1 else ''})"
+            shown = sorted((int(pid), float(started or 0.0)) for pid, started in targets)
+        except (TypeError, ValueError):
+            return False, f"{svc['name']}: invalid target list"
+        if ([pid for pid, _ in shown] != [pid for pid, _ in current]
+                or any(abs(a - b) > 1 for (_, a), (_, b) in zip(shown, current))):
+            return False, f"{svc['name']} changed since you looked; review it again"
+        snapshot = shown
+    else:
+        snapshot = current
+    ok, msg = stop_processes(snapshot)
+    if not ok:
+        return False, msg
+    return True, f"{svc['name']}: {msg}"
 
 
 # stopping these can take Windows or the desktop down
@@ -642,14 +650,24 @@ def launch_entry(launch):
     base = load_json(BASELINE_FILE, {}).get("autostart", {}).get(key)
     try:
         if entry is None and key.startswith("startup:"):
-            name = key.split(":", 1)[1]
-            for var, tail in (("APPDATA", ""), ("PROGRAMDATA", "")):
-                path = Path(os.environ.get(var, "")) / r"Microsoft\Windows\Start Menu\Programs\Startup" / name
-                if path.is_file():
-                    if not base:
-                        return False, "approve this entry first"
-                    os.startfile(path)
-                    return True, f"Started {name}"
+            if not base:
+                return False, "approve this entry first"
+            data = run_ps_helper()
+            if not isinstance(data, dict):
+                return False, "could not check the shortcut is unchanged; try again"
+            matches = [s for s in startup_entries(data) if s["key"] == key]
+            if not matches:
+                name = key.split(":", 1)[1]
+                matches = [s for s in startup_entries(data) if s["name"].lower() == name.lower()]
+            if not matches:
+                return False, "that entry no longer exists"
+            if len(matches) > 1:
+                return False, "more than one shortcut has that name; review it again"
+            current = matches[0]
+            if base.get("value") != current["value"]:
+                return False, "approve this entry first (it is new or changed)"
+            os.startfile(current["path"])
+            return True, f"Started {current['name']}"
         if entry is None:
             return False, "that entry no longer exists"
         if not base or base.get("value") != entry["value"]:
@@ -718,7 +736,7 @@ def remove_entry(e, force=False):
     return True, f"Deleted {source} entry {name} (copy saved in removed\\)"
 
 
-def perform_control(action, service_id):
+def perform_control(action, service_id, targets=None):
     svc = SERVICES_BY_ID.get(service_id)
     if svc is None:
         return False, f"unknown service: {service_id}"
@@ -727,11 +745,13 @@ def perform_control(action, service_id):
     if action == "stop":
         if not svc.get("stop"):
             return False, f"{svc['name']}: stopping is not enabled"
-        return stop_service(svc)
+        return stop_service(svc, targets)
     if action == "restart":
         if not (svc.get("start") and svc.get("stop")):
             return False, f"{svc['name']}: restart not available (no way to start it is configured)"
-        _, msg1 = stop_service(svc)
+        ok1, msg1 = stop_service(svc, targets)
+        if not ok1:
+            return False, msg1
         time.sleep(1.5)
         ok2, msg2 = start_service(svc)
         return ok2, f"{msg1} -> {msg2}"
@@ -871,8 +891,9 @@ class Watcher:
             ))
         for s in as_list(data.get("startup")):
             nm = str(s.get("name") or "")
+            folder = str(s.get("folder") or "")
             val = str(s.get("target") or "").strip() or str(s.get("path") or "")
-            entries.append(self.auto_entry("Startup", nm, val, detail=str(s.get("folder") or "")))
+            entries.append(self.auto_entry("Startup", nm, val, detail=folder, key=startup_key(folder, nm)))
         for w in as_list(data.get("wmi")):
             nm = str(w.get("name") or "")
             if not nm or WMI_IGNORE.match(nm):
@@ -915,6 +936,37 @@ class Watcher:
             old, new = p["legacy_sig"], p["sig"]
             if old != new and old in self.base_proc and new not in self.base_proc:
                 self.base_proc[new] = self.base_proc.pop(old)
+                changed = True
+        if changed:
+            self.save_baseline()
+
+    def migrate_startup_keys(self, entries):
+        """Carry old name-only startup:<file> approvals over to the full-path keys."""
+        starts = [e for e in entries if e.get("source") == "Startup"]
+        old_of = {}
+        for e in starts:
+            old = "startup:" + str(e.get("name") or "")
+            if e["key"] != old and e["key"] not in self.base_auto and old in self.base_auto:
+                old_of[e["key"]] = old
+        if not old_of:
+            return
+
+        def move(old, new):
+            self.base_auto[new] = self.base_auto.pop(old)
+            if old in self.revoked:
+                self.revoked[new] = self.revoked.pop(old)
+
+        changed = False
+        for e in starts:
+            old = old_of.get(e["key"])
+            if old and old in self.base_auto and self.base_auto[old].get("value") == e["value"]:
+                move(old, e["key"])
+                changed = True
+        # a changed shortcut keeps its old approval record under the new key, so it shows as CHANGED
+        for e in starts:
+            old = old_of.get(e["key"])
+            if old and old in self.base_auto and e["key"] not in self.base_auto:
+                move(old, e["key"])
                 changed = True
         if changed:
             self.save_baseline()
@@ -1169,6 +1221,7 @@ class Watcher:
             rows.append({
                 "id": svc["id"], "name": svc["name"], "status": status, "critical": bool(svc.get("critical")),
                 "pids": [p["pid"] for p in matches], "ports": ports,
+                "targets": [[p["pid"], p["started"]] for p in matches],
                 "uptime": (now() - started) if started else None,
                 "origin": svc.get("origin", ""),
                 "cmd": (matches[0]["cmd"] if matches else ""),
@@ -1228,7 +1281,7 @@ class Watcher:
                 act, sid = str(ctrl.get("action", "")), str(ctrl.get("service", ""))
                 try:
                     target = ctrl.get("target")
-                    ok, msg = run_app(act, target) if target else perform_control(act, sid)
+                    ok, msg = run_app(act, target) if target else perform_control(act, sid, ctrl.get("targets"))
                 except Exception as e:
                     ok, msg = False, f"{type(e).__name__}: {e}"
                 self.control_done.append({"id": ctrl.get("id"), "action": act, "service": sid,
@@ -1249,6 +1302,8 @@ class Watcher:
         requests = self.read_requests()
         self.run_controls()
         entries, procs = self.collect()
+        if not self.new_baseline:
+            self.migrate_startup_keys(entries)
         mark_trusted(procs, self.trust)
         tag_services(procs)
         ident.label_entries(entries)
