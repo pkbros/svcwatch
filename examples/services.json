@@ -1,0 +1,18 @@
+[
+  {
+    "id": "ollama",
+    "name": "Ollama",
+    "pattern": "ollama\\.exe\"?\\s+serve",
+    "critical": true,
+    "stop": true,
+    "start": { "type": "exe", "path": "%LOCALAPPDATA%\\Programs\\Ollama\\ollama.exe", "args": ["serve"] }
+  },
+  {
+    "id": "my-tunnel",
+    "name": "My tunnel",
+    "pattern": "cloudflared(?:\\.exe)?.*tunnel\\s+run",
+    "critical": true,
+    "origin": "Task: My Tunnel",
+    "start": { "type": "task", "name": "My Tunnel" }
+  }
+]

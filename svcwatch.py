@@ -123,12 +123,31 @@ def watch_entry(name, pid, started, task=None):
             "pattern": pattern, "critical": True, "stop": True, "origin": origin, "start": start}
 
 
+def service_match_texts(p):
+    """Strings a watched-service pattern is tested against.
+
+    Besides "<name> <cmdline>", include the command line with the full executable path in
+    place of argv[0]. A program launched by bare name ("cloudflared tunnel run ...") has no
+    ".exe" in its command line, so a hand-written pattern like "cloudflared\\.exe ... tunnel"
+    would otherwise never match it.
+    """
+    texts = [p.get("name", "") + " " + p.get("cmd", "")]
+    if p.get("cmd_exe"):
+        texts.append(p.get("name", "") + " " + p["cmd_exe"])
+    return texts
+
+
+def service_matches(svc, p, rx=None):
+    rx = rx or re.compile(svc["pattern"], re.I)
+    return any(rx.search(t) for t in service_match_texts(p))
+
+
 def tag_services(procs):
     """Attach the matching expected-service id to each process (before evaluation)."""
+    compiled = [(svc, re.compile(svc["pattern"], re.I)) for svc in SERVICES]
     for p in procs:
-        hay = p["name"] + " " + p["cmd"]
-        for svc in SERVICES:
-            if re.search(svc["pattern"], hay, re.I):
+        for svc, rx in compiled:
+            if service_matches(svc, p, rx):
                 p["service"] = svc["id"]
                 break
 
@@ -419,14 +438,17 @@ def collect_processes(exclude_pids=()):
         pid = info.get("pid")
         if pid in exclude_pids or pid == os.getpid():
             continue
-        cmd = " ".join(info.get("cmdline") or [])
+        argv = info.get("cmdline") or []
+        cmd = " ".join(argv)
         low = cmd.lower()
         if any(o in low for o in own):
             continue
         name = info.get("name") or ""
         exe = info.get("exe") or ""
+        cmd_exe = (exe + " " + " ".join(argv[1:])).strip() if exe and argv else ""
         procs.append({
             "pid": pid, "ppid": info.get("ppid") or 0, "name": name, "exe": exe, "cmd": cmd[:CMD_CAP],
+            "cmd_exe": cmd_exe[:CMD_CAP],
             "started": info.get("create_time") or 0.0, "ports": sorted(listen.get(pid, set())),
             "dev": name.lower() in DEV_NAMES,
             "sig": make_sig(name, exe, cmd), "legacy_sig": legacy_sig(name, exe, cmd),
@@ -504,7 +526,7 @@ def _wait_service_up(svc, proc=None, timeout=5.0):
             procs = collect_processes()
         except Exception:
             continue
-        m = [p for p in procs if rx.search(p["name"] + " " + p["cmd"])]
+        m = [p for p in procs if service_matches(svc, p, rx)]
         if m:
             return True, m[0]["pid"]
         if proc is not None and proc.poll() is not None:
@@ -559,7 +581,7 @@ def start_service(svc):
 def stop_service(svc, targets=None):
     rx = re.compile(svc["pattern"], re.I)
     procs = collect_processes(exclude_pids={os.getpid()})
-    matched = [p for p in procs if rx.search(p["name"] + " " + p["cmd"])]
+    matched = [p for p in procs if service_matches(svc, p, rx)]
     if not matched:
         return False, f"{svc['name']} is not running"
     current = sorted((int(p["pid"]), float(p.get("started") or 0.0)) for p in matched)
@@ -1213,7 +1235,7 @@ class Watcher:
         rows = []
         for svc in SERVICES:
             rx = re.compile(svc["pattern"], re.I)
-            matches = [p for p in procs if rx.search(p["name"] + " " + p["cmd"])]
+            matches = [p for p in procs if service_matches(svc, p, rx)]
             ports = sorted({pt for p in matches for pt in p["ports"]})
             started = min((p["started"] for p in matches if p["started"]), default=None)
             up = bool(matches)

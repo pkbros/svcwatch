@@ -501,6 +501,42 @@ class Watching(Base):
         sent = json.loads(next(sw.COMMAND_DIR.glob("*.json")).read_text("utf-8"))
         self.assertEqual((sent["action"], sent["pid"], sent["task"]), ("watch", 29672, "\\WaterReminder"))
 
+    def test_pattern_with_exe_matches_program_started_by_bare_name(self):
+        # "cloudflared tunnel run brain2" has no ".exe" in its command line, but the full
+        # executable path is known, so a hand-written "cloudflared\.exe ... tunnel" pattern matches.
+        svc = {"id": "tunnel", "name": "Tunnel", "critical": True,
+               "pattern": r"cloudflared\.exe\"?\s+tunnel\s+run\s+brain2"}
+        p = proc(7, 0, "cloudflared.exe", "cloudflared tunnel run brain2",
+                 r"C:\Program Files (x86)\cloudflared\cloudflared.exe")
+        p["cmd_exe"] = p["exe"] + " tunnel run brain2"
+        self.assertTrue(sw.service_matches(svc, p))
+        other = proc(8, 0, "cloudflared.exe", "cloudflared tunnel run other", p["exe"])
+        other["cmd_exe"] = other["exe"] + " tunnel run other"
+        self.assertFalse(sw.service_matches(svc, other))
+
+    def test_watched_service_launched_by_bare_name_is_up_not_down(self):
+        svc = {"id": "tunnel", "name": "Tunnel", "critical": True,
+               "pattern": r"cloudflared\.exe\"?\s+tunnel\s+run\s+brain2"}
+        p = proc(7, 0, "cloudflared.exe", "cloudflared tunnel run brain2",
+                 r"C:\Program Files (x86)\cloudflared\cloudflared.exe")
+        p["cmd_exe"] = p["exe"] + " tunnel run brain2"
+        old_services, old_start = sw.SERVICES[:], self.w.start
+        try:
+            sw.SERVICES[:] = [svc]
+            sw.SERVICES_BY_ID.clear()
+            sw.SERVICES_BY_ID[svc["id"]] = svc
+            self.w.entries, self.w.procs = [], [p]
+            self.w.new_baseline, self.w.start = False, time.time() - 1000
+            self.w.tick()
+            row = next(r for r in self.w.service_rows if r["id"] == "tunnel")
+            self.assertEqual(row["status"], "up")
+            self.assertEqual(row["pids"], [7])
+            self.assertNotIn("svc:tunnel", self.w.active_alerts)
+        finally:
+            sw.SERVICES[:] = old_services
+            sw.reload_services()
+            self.w.start = old_start
+
 
 class OnlyWhatRunsIt(Base):
     """Stop and Delete act on an app's processes, so merely mentioning its file must not make one."""

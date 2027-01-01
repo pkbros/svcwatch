@@ -65,6 +65,9 @@ Windows services cannot be removed from here.
 Everything personal lives in `%LOCALAPPDATA%\svcwatch`, never in this folder.
 
 - `services.json`: the apps you watch. `w` writes it; see `examples/services.json`.
+  `pattern` is a regular expression matched against the process name and command line, offered
+  both as typed and with the full executable path in place of the program name, so
+  `cloudflared\.exe ... tunnel run` also matches a program launched as `cloudflared tunnel run`.
 - `settings.json`: `trusted_parents` lists programs whose child processes are expected, such as a
   coding agent that runs shell commands. Empty by default. Anything with that program name is
   trusted, so add only what you need. See `examples/settings.json`.

@@ -6,8 +6,8 @@ baseline*.json
 state.json
 ledger.json
 events*.jsonl
-services.json
-settings.json
+/services.json
+/settings.json
 daemon.lock
 *.request
 commands/
